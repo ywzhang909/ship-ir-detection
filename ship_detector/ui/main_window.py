@@ -8,6 +8,7 @@ from ui.right_panel import RightPanel
 from ui.bottom_panel import BottomPanel
 from core.yolo_detector import YoloDetector
 from core.worker import DetectionWorker, VideoDetectWorker
+from core.tracker import IoUTracker, track_ships
 from config import DEFAULT_MODEL_PATH, DEFAULT_CONFIDENCE
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ class MainWindow(QMainWindow):
         self._continuous = False
         self._detection_generation = 0
         self.detect_worker = VideoDetectWorker(self.detector, DEFAULT_CONFIDENCE)
+        # 帧间跟踪: 稳定 track_id + 持续识别率; 单实例仅本线程访问
+        self.tracker = IoUTracker()
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -133,8 +136,8 @@ class MainWindow(QMainWindow):
         for sig in (self.left_panel.image_selected,
                     self.left_panel.video_selected,
                     self.left_panel.camera_connected):
-            sig.connect(lambda *_: self.set_detection_generation(
-                self.detect_worker.advance_generation()))
+            sig.connect(lambda *_: (self.set_detection_generation(
+                self.detect_worker.advance_generation()), self._reset_tracker()))
 
     def _on_toolbar_open(self):
         """工具栏打开按钮 — 根据当前源类型打开对应对话框"""
@@ -214,7 +217,15 @@ class MainWindow(QMainWindow):
         """worker 结果回到 UI 线程; 丢弃来自上一段视频的迟到结果。"""
         if generation != self._detection_generation:
             return
+        if ships:
+            w, h = self.canvas.image_width, self.canvas.image_height
+            if w > 0 and h > 0:
+                track_ships(self.tracker, ships, w, h)
         self.canvas.set_ships(ships)
+
+    def _reset_tracker(self) -> None:
+        """数据源切换/单帧检测时重建跟踪器, 轨迹号从 1 重新开始。"""
+        self.tracker = IoUTracker()
 
     def _on_continuous_error(self, err: str) -> None:
         """连续检测失败要可见, 否则画面只是不再更新, 用户无从察觉。"""
@@ -248,6 +259,7 @@ class MainWindow(QMainWindow):
         conf = self.left_panel.get_confidence()
         self._detecting = True
         self.toolbar.set_detecting(True)
+        self._reset_tracker()
 
         self._worker = DetectionWorker(self.detector, frame, conf)
         self._worker.finished.connect(self._on_detection_done)

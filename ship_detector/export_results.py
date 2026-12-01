@@ -83,13 +83,18 @@ def _draw_hud(frame, frame_index: int, total: int, n_ships: int) -> None:
 
 def _det_to_dict(ship) -> dict:
     b = ship.bbox
-    return {
+    d = {
         "track_id": int(ship.track_id),
         "class_id": int(getattr(ship, "class_id", 0)),
         "class_name": str(ship.class_name),
         "confidence": float(ship.confidence),
         "bbox": {"x": float(b.x), "y": float(b.y), "w": float(b.w), "h": float(b.h)},
     }
+    for attr in ("length_m", "heading_deg", "speed_knots", "ship_type"):
+        v = getattr(ship, attr, None)
+        if v is not None:
+            d[attr] = v
+    return d
 
 
 def _empty_stats(source: str, stride: int, conf: float, use_sahi, model_name) -> dict:
@@ -130,8 +135,11 @@ def export_annotated_video(video_path, detector, out_video,
                            use_sahi: Optional[bool] = None,
                            model_name: Optional[str] = None,
                            preprocess: Optional[str] = None,
+                           use_tracker: bool = False,
+                           distance_m: Optional[float] = None,
+                           focal_mm: float = 150.0, pixel_um: float = 12.0,
                            progress: Optional[Callable[[int, int], None]] = None) -> dict:
-    """逐帧检测 -> 烧录置信度框 -> 写标注视频 -> 汇总统计。
+    """逐帧检测 -> (可选帧间跟踪/属性估计) -> 烧录置信度框 -> 写标注视频 -> 汇总统计。
 
     返回统计字典；视频打不开时返回带 "error" 的字典（不抛异常、不产出文件）。
     """
@@ -146,6 +154,8 @@ def export_annotated_video(video_path, detector, out_video,
 
     stats = _empty_stats(str(video_path), stride, conf, use_sahi, model_name)
     stats["run"]["preprocess"] = preprocess
+    stats["run"]["use_tracker"] = bool(use_tracker)
+    stats["run"]["distance_m"] = distance_m
 
     if use_sahi is not None and hasattr(detector, "set_sahi"):
         detector.set_sahi(bool(use_sahi))
@@ -182,6 +192,11 @@ def export_annotated_video(video_path, detector, out_video,
     frames_with_detections = 0
     idx = -1
 
+    tracker = None
+    if use_tracker:
+        from core.tracker import IoUTracker, track_ships
+        tracker = IoUTracker()
+
     try:
         while True:
             ok, frame = cap.read()
@@ -193,6 +208,15 @@ def export_annotated_video(video_path, detector, out_video,
 
             try:
                 ships = detector.detect_frame(frame, conf=conf)
+                if tracker is not None and ships:
+                    fh, fw = frame.shape[:2]
+                    track_ships(tracker, ships, fw, fh)
+                if distance_m is not None and ships:
+                    from core.attributes import fill_attributes
+                    fh, fw = frame.shape[:2]
+                    fill_attributes(ships, frame, img_w=fw, img_h=fh,
+                                    distance_m=distance_m,
+                                    focal_mm=focal_mm, pixel_um=pixel_um)
             except Exception as exc:  # noqa: BLE001 — 单帧失败不中断整段导出
                 logger.error("检测失败 frame=%d: %s", idx, exc)
                 ships = []
@@ -245,6 +269,8 @@ def export_annotated_video(video_path, detector, out_video,
     stats["frames_processed"] = frames_processed
     stats["frames_with_detections"] = frames_with_detections
     stats["total_detections"] = total_detections
+    if tracker is not None:
+        stats["tracking"] = tracker.stats()
 
     logger.info(
         "%s: 处理 %d 帧, 含目标 %d 帧, 共 %d 个目标, 平均置信度 %.3f",
@@ -299,6 +325,14 @@ def _report_markdown(stats: dict) -> str:
     ]
 
     hits = [f for f in stats.get("per_frame", []) if f.get("count")]
+    tr = stats.get("tracking")
+    if tr:
+        lines += ["## 帧间跟踪 (IoU-SORT)", "",
+                  "| 指标 | 数值 |", "| --- | --- |",
+                  f"| 轨迹总数 | {tr.get('total_tracks')} |",
+                  f"| 关联成功/总检出 | {tr.get('matched_detections')} / {tr.get('total_detections')} |",
+                  f"| 持续识别率 (关联率) | {tr.get('association_rate')} |",
+                  f"| ID 切换 | {tr.get('id_switches')} |", ""]
     lines.append("## 含目标帧明细")
     lines.append("")
     if hits:
@@ -360,6 +394,12 @@ def main(argv=None) -> int:
     parser.add_argument("--preprocess", default="raw",
                         choices=["raw", "tophat", "butterworth", "dual", "wavelet", "rpca"],
                         help="训练域对齐预处理流水线（灰度归一化恒开）")
+    parser.add_argument("--track", action="store_true",
+                        help="启用 IoU-SORT 帧间跟踪（稳定 track_id + 持续识别率统计）")
+    parser.add_argument("--distance-m", type=float, default=None,
+                        help="目标测距（米）；提供后启用尺度/速度属性估计（方案 §6.3）")
+    parser.add_argument("--focal-mm", type=float, default=150.0)
+    parser.add_argument("--pixel-um", type=float, default=12.0)
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -408,6 +448,8 @@ def main(argv=None) -> int:
             str(vpath), detector, str(out_video),
             conf=args.conf, stride=args.stride, use_sahi=args.sahi,
             model_name=args.model_name, preprocess=args.preprocess,
+            use_tracker=args.track, distance_m=args.distance_m,
+            focal_mm=args.focal_mm, pixel_um=args.pixel_um,
         )
         if stats.get("error"):
             logger.error("%s: %s", vpath.name, stats["error"])
