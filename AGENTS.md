@@ -83,6 +83,16 @@ ship/
 - `test_nslsr_data.py` — NSLSR dataset validation.
 - `test_shape_iou_loss.py` — Shape-IoU loss unit tests.
 
+## 交付文档语言规范
+
+适用于测试大纲、测试报告、技术研究报告等交付文档（md 与 docx）：
+
+- **非学术术语、非公式的英文标识符一律用中文表述**。例：`empty_frames` → 空帧数、`per_frame` → 逐帧明细、`summary` → 汇总字段、`mean_conf` → 平均置信度、`detection_rate` → 检出帧率、`import OK` → 导入正常。仅保留通用标准/协议/格式/指标缩写（mAP、IoU、AP、P、R、FPS、GPU、CUDA、SAHI、JSON、CSV、HTTP 等）与数学符号。
+- **预期输出用纯中文文本描述**，不得出现 `XX passed`、`passed/failed/skipped` 等英文测试输出；统一写作“用例全部通过”“N 项通过”“N 项失败”“N 项跳过”。
+- 测试记录中的计数用中文（如“378 项通过”“4 项失败 / 20 项通过”）；不得保留 `import OK`、`AST OK`、`NONE (decoupled OK)`、`constructed OK` 等英文断言串，改写为“导入正常”“语法树解析正常”“无（解耦正常）”“构造正常”。
+- 命令、代码、文件路径确需出现时放入代码块或反引号，并在正文用中文解释其作用；交付文档正文不直接引用宿主机绝对路径。
+- 标准大纲章节（三、测试目的；四、任务书指标要求；五、参试系统及设备；七、测试数据录取与处理；八、测试结果评定与测试报告编制要求）必须保留，不得因精简而删除。
+
 ## Architecture notes
 
 - **train.py** is the single orchestrator. It imports preprocessing, fusion, attention, neck, head, and loss modules and wires them into Ultralytics' YOLO trainer via callbacks and monkey-patching.

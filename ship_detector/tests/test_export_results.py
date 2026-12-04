@@ -332,3 +332,58 @@ def test_cli_fails_fast_on_a_missing_video(tmp_path):
     rc = ex.main(["--video", str(tmp_path / "nope.mp4"), "--out-dir", str(out)])
     assert rc == 1
     assert not out.exists(), "output dir created despite invalid input"
+
+# ===========================================================================
+# frame-to-frame tracking & attribute estimation (方案 §6.3 / 1.4)
+# ===========================================================================
+
+
+def test_tracker_stabilises_ids_and_reports_association(clip, tmp_path):
+    """HAPPY: two fixed ships over 20 frames → 2 tracks, association 1.0."""
+    import export_results as ex
+
+    out = tmp_path / "annotated.mp4"
+    stats = ex.export_annotated_video(str(clip), FakeDetector(2), str(out),
+                                      conf=0.25, use_tracker=True)
+    tr = stats["tracking"]
+    assert tr["total_tracks"] == 2
+    assert tr["association_rate"] == 1.0
+    assert tr["id_switches"] == 0
+    assert stats["run"]["use_tracker"] is True
+    ids = {d["track_id"] for f in stats["per_frame"] if f["count"]
+           for d in f["detections"]}
+    assert ids == {1, 2}
+
+
+def test_attributes_exported_when_distance_given(clip, tmp_path):
+    """JSON detections carry length_m once a range input is supplied."""
+    import export_results as ex
+
+    out = tmp_path / "annotated.mp4"
+    stats = ex.export_annotated_video(str(clip), FakeDetector(1), str(out),
+                                      conf=0.25, distance_m=1000.0)
+    hits = [f for f in stats["per_frame"] if f["count"]]
+    assert hits, "no detections with attributes"
+    det = hits[0]["detections"][0]
+    assert "length_m" in det and det["length_m"] > 0
+
+
+def test_markdown_report_contains_tracking_section(clip, tmp_path):
+    import export_results as ex
+
+    out = tmp_path / "annotated.mp4"
+    stats = ex.export_annotated_video(str(clip), FakeDetector(1), str(out),
+                                      conf=0.25, use_tracker=True)
+    md = ex._report_markdown(stats)
+    assert "帧间跟踪" in md and "持续识别率" in md
+
+
+def test_cli_exposes_track_and_distance_flags():
+    import re
+    from pathlib import Path
+
+    import export_results as ex
+
+    src = Path(ex.__file__).read_text(encoding="utf-8")
+    flags = set(re.findall(r'"(--[a-z-]+)"', src))
+    assert {"--track", "--distance-m", "--focal-mm", "--pixel-um"} <= flags
